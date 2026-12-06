@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+# Values below come from: terraform -chdir=terraform output   (workspace: nonprod)
+patches:
+  - target:
+      kind: ServiceAccount
+      name: sonarqube
+    patch: |
+      - op: replace
+        path: /metadata/annotations/azure.workload.identity~1client-id
+        value: "00000000-0000-0000-0000-000000000000" # TODO: workload_identity_client_id
+  - target:
+      kind: SecretProviderClass
+      name: sonarqube-kv
+    patch: |
+      - op: replace
+        path: /spec/parameters/clientID
+        value: "00000000-0000-0000-0000-000000000000" # TODO: workload_identity_client_id
+      - op: replace
+        path: /spec/parameters/keyvaultName
+        value: "kv-sonarqubenonprod-xxxx" # TODO: key_vault_name
+      - op: replace
+        path: /spec/parameters/tenantId
+        value: "00000000-0000-0000-0000-000000000000" # TODO: tenant_id
+  - target:
+      kind: NetworkPolicy
+      name: app-egress-sqlmi
+    patch: |
+      - op: replace
+        path: /spec/egress/0/to/0/ipBlock/cidr
+        value: "10.60.4.0/26" # subnet_cidrs.sql_mi

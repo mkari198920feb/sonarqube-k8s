@@ -1,0 +1,13 @@
+# Zone-redundant Premium SSD for Elasticsearch data: a search pod can be rescheduled to another zone
+# without losing its disk. Retain so an accidental PVC deletion never drops index data silently.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: sonarqube-search-zrs
+provisioner: disk.csi.azure.com
+parameters:
+  skuName: Premium_ZRS
+  cachingMode: ReadOnly
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

@@ -1,0 +1,112 @@
+name: sonarqube-azure
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Terraform environment to apply
+        type: choice
+        options: [nonprod, prod]
+        required: true
+
+permissions:
+  id-token: write   # OIDC federation to Azure (no client secrets)
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: 1.13.4
+  HELM_VERSION: v3.19.0
+  CHART_VERSION: 2026.5.1008
+  ARM_USE_OIDC: "true"
+  ARM_USE_AZUREAD: "true"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}" }
+      - name: terraform fmt
+        run: terraform -chdir=terraform fmt -check -recursive
+      - name: terraform validate
+        run: |
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+      - uses: azure/setup-helm@v4
+        with: { version: "${{ env.HELM_VERSION }}" }
+      - name: helm template + kubeconform (both envs)
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          helm repo add sonarqube https://SonarSource.github.io/helm-chart-sonarqube
+          for env in nonprod prod; do
+            helm template sonarqube-dce sonarqube/sonarqube-dce --version "$CHART_VERSION" -n sonarqube \
+              -f gitops/values/values-common.yaml -f gitops/values/values-$env.yaml > /tmp/dce-$env.yaml
+            ./kubeconform -strict -ignore-missing-schemas -summary /tmp/dce-$env.yaml
+            kubectl kustomize gitops/platform/overlays/$env | ./kubeconform -strict -ignore-missing-schemas -summary -
+          done
+          # chart must not render privileged pods or a RuntimeClass
+          ! grep -q 'kind: RuntimeClass' /tmp/dce-prod.yaml
+          ! grep -q 'privileged: true' /tmp/dce-prod.yaml
+      - name: shellcheck
+        run: shellcheck -x -S warning migration/scripts/*.sh
+
+  plan:
+    needs: lint
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, azure-vnet]  # runner with private access to Key Vault / AKS API
+    strategy:
+      matrix:
+        environment: [nonprod, prod]
+    environment: ${{ matrix.environment }}-plan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}" }
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: terraform plan
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          cd terraform
+          terraform init -input=false -backend-config=environments/backend-${{ matrix.environment }}.hcl
+          terraform plan -input=false -lock-timeout=5m -var-file=environments/${{ matrix.environment }}.tfvars -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ matrix.environment }}
+          path: terraform/plan.txt
+
+  apply:
+    needs: lint
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, azure-vnet]
+    environment: ${{ inputs.environment }}   # protected environment: required reviewers
+    concurrency: tf-${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}" }
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: terraform apply
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          cd terraform
+          terraform init -input=false -backend-config=environments/backend-${{ inputs.environment }}.hcl
+          terraform apply -input=false -auto-approve -lock-timeout=5m -var-file=environments/${{ inputs.environment }}.tfvars

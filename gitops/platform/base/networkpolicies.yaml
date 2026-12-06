@@ -1,0 +1,118 @@
+# Additive to the chart's own app/search NetworkPolicies (networkPolicy.enabled=true in values).
+# Policies are unions: these open only what the chart does not.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: sonarqube
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+# App nodes -> Azure SQL MI (1433 handshake + 11000-11999 redirect)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-egress-sqlmi
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      sonarqube.datacenter/type: app
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: PATCHED-BY-OVERLAY # SQL MI subnet CIDR
+      ports:
+        - { protocol: TCP, port: 1433 }
+        - { protocol: TCP, port: 11000, endPort: 11999 }
+---
+# App nodes -> HTTPS (SAML/Entra metadata, GitHub Enterprise ALM, webhooks to CI, JFrog plugins).
+# Destination filtering is enforced at the hub firewall (FQDN allow-list); see the network prereqs in the runbook.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-egress-https
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      sonarqube.datacenter/type: app
+  policyTypes: ["Egress"]
+  egress:
+    - ports:
+        - { protocol: TCP, port: 443 }
+---
+# Gateway data plane -> app nodes (explicit, in addition to the chart's ingressController rule)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-ingress-from-gateway
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      sonarqube.datacenter/type: app
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system # TODO: match httproute.gatewayNamespace
+      ports:
+        - { protocol: TCP, port: 9000 }
+---
+# DNS for the secret-sync pods (no other egress: the CSI provider runs in kube-system, not in this pod)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: secret-sync-dns
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sonarqube-secret-sync
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# Hazelcast cluster traffic between application nodes. Ports are pinned in values-common.yaml
+# (applicationNodes.port/webPort/cePort) so they can be allowed explicitly instead of "any port".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-hazelcast
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      sonarqube.datacenter/type: app
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              sonarqube.datacenter/type: app
+      ports:
+        - { protocol: TCP, port: 9003 }
+        - { protocol: TCP, port: 4023 }
+        - { protocol: TCP, port: 4024 }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              sonarqube.datacenter/type: app
+      ports:
+        - { protocol: TCP, port: 9003 }
+        - { protocol: TCP, port: 4023 }
+        - { protocol: TCP, port: 4024 }

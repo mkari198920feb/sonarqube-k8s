@@ -1,0 +1,34 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: sonarqube
+  namespace: argocd
+spec:
+  description: SonarQube Server Data Center Edition
+  sourceRepos:
+    - https://github.com/example-org/sonarqube-azure.git # TODO: this repo
+    - https://SonarSource.github.io/helm-chart-sonarqube # or your JFrog helm remote, e.g. https://jfrog.example.com/artifactory/api/helm/sonarsource-helm-remote
+  destinations:
+    - namespace: sonarqube
+      server: "*"
+    - namespace: sonarqube-node-tuning
+      server: "*"
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: storage.k8s.io
+      kind: StorageClass
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota
+  orphanedResources:
+    warn: true
+  roles:
+    - name: sonarqube-operators
+      description: Platform on-call can sync/rollback SonarQube apps
+      policies:
+        - p, proj:sonarqube:sonarqube-operators, applications, get, sonarqube/*, allow
+        - p, proj:sonarqube:sonarqube-operators, applications, sync, sonarqube/*, allow
+        - p, proj:sonarqube:sonarqube-operators, applications, action/*, sonarqube/*, allow
+      groups:
+        - grp-platform-oncall # TODO: Entra group mapped in argocd-rbac-cm

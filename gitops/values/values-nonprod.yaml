@@ -1,0 +1,20 @@
+# Non-prod overrides. JDBC URL comes from `terraform output -raw jdbc_url` (nonprod workspace).
+applicationNodes:
+  replicaCount: 2
+  sonarProperties:
+    sonar.core.serverBaseURL: "https://sonarqube-np.example.com" # TODO
+    sonar.forceAuthentication: "true"
+    sonar.ce.workerCount: "2"
+    sonar.updatecenter.activate: "false"
+
+searchNodes:
+  persistence:
+    size: 32Gi
+
+jdbcOverwrite:
+  # TODO: replace with terraform output jdbc_url
+  jdbcUrl: "jdbc:sqlserver://sqlmi-sonarqube-nonprod-xxxx.yyyyyyyyyyyy.database.windows.net:1433;databaseName=sonarqube;encrypt=true;trustServerCertificate=false;hostNameInCertificate=*.yyyyyyyyyyyy.database.windows.net;loginTimeout=30"
+
+httproute:
+  hostnames:
+    - sonarqube-np.example.com # TODO

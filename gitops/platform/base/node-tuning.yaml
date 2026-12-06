@@ -1,0 +1,57 @@
+# AKS node config caps vm.max_map_count at 262144; SonarQube's Elasticsearch requires >= 524288.
+# Runs only on the dedicated, tainted search pool. Re-applies automatically after node image upgrades.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: sonarqube-search-sysctl
+  namespace: sonarqube-node-tuning
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sonarqube-search-sysctl
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sonarqube-search-sysctl
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      nodeSelector:
+        workload: sonarqube-search
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: sonarqube
+          effect: NoSchedule
+      initContainers:
+        - name: sysctl
+          image: jfrog.example.com/docker-remote/library/busybox:1.37 # TODO: via JFrog
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              sysctl -w vm.max_map_count=524288
+              sysctl -w fs.file-max=131072
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 32Mi }
+      containers:
+        - name: hold
+          image: jfrog.example.com/k8s-remote/pause:3.10 # TODO
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { cpu: 20m, memory: 16Mi }

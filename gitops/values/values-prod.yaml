@@ -1,0 +1,22 @@
+# Prod overrides. JDBC URL comes from `terraform output -raw jdbc_url` (prod workspace).
+applicationNodes:
+  # Keep at 0 until cutover (see "Production cutover" in the runbook): search cluster and platform come up first, app nodes are
+  # started only after the final database restore is validated.
+  replicaCount: 0
+  sonarProperties:
+    sonar.core.serverBaseURL: "https://sonarqube.example.com" # TODO: same URL users/scanners use today
+    sonar.forceAuthentication: "true"
+    sonar.ce.workerCount: "4"
+    sonar.updatecenter.activate: "false"
+
+searchNodes:
+  persistence:
+    size: 128Gi
+
+jdbcOverwrite:
+  # TODO: replace with terraform output jdbc_url
+  jdbcUrl: "jdbc:sqlserver://sqlmi-sonarqube-prod-xxxx.yyyyyyyyyyyy.database.windows.net:1433;databaseName=sonarqube;encrypt=true;trustServerCertificate=false;hostNameInCertificate=*.yyyyyyyyyyyy.database.windows.net;loginTimeout=30"
+
+httproute:
+  hostnames:
+    - sonarqube.example.com # TODO

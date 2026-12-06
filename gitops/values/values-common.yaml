@@ -1,0 +1,199 @@
+# SonarQube Server Data Center Edition on AKS. Values shared by every environment.
+# Chart: sonarqube/sonarqube-dce 2026.5.1008 (app 2026.5.6, 2026.5 LTA line)
+# Environment files (values-nonprod.yaml / values-prod.yaml) override hostnames, sizing and the JDBC URL.
+# NO secrets in this file: every credential comes from Key Vault via the CSI driver (see gitops/platform).
+
+#############################################
+# Search nodes (Elasticsearch): StatefulSet, always 3
+#############################################
+searchNodes:
+  image:
+    # Pulled through JFrog (docker remote of docker.io). Kubelet credential provider handles auth.
+    repository: jfrog.example.com/docker-remote/sonarqube # TODO: your JFrog docker remote
+    tag: 2026.5.6-datacenter-search
+    pullPolicy: IfNotPresent
+  replicaCount: 3
+  podDisruptionBudget:
+    minAvailable: 2
+  env:
+    - name: SONAR_SEARCH_JAVAOPTS
+      value: "-Xms4g -Xmx4g -XX:MaxDirectMemorySize=1g"
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+      ephemeral-storage: 2Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+      ephemeral-storage: 20Gi
+  persistence:
+    enabled: true
+    storageClass: sonarqube-search-zrs # Premium_ZRS, created in gitops/platform
+    accessMode: ReadWriteOnce
+    size: 64Gi
+  # Chart limitation: search basic-auth renders the password inline in probe commands, which would put a secret
+  # in Git. Search traffic is instead isolated with NetworkPolicy (only app/search pods reach 9001/9002).
+  searchAuthentication:
+    enabled: false
+  nodeSelector:
+    workload: sonarqube-search
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: sonarqube
+      effect: NoSchedule
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app: sonarqube-dce
+          sonarqube.datacenter/type: search
+
+#############################################
+# Application nodes (web + compute engine): Deployment, Hazelcast cluster
+#############################################
+applicationNodes:
+  image:
+    repository: jfrog.example.com/docker-remote/sonarqube # TODO: your JFrog docker remote
+    tag: 2026.5.6-datacenter-app
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  podDisruptionBudget:
+    minAvailable: 1
+  # Pre-existing secret (synced from Key Vault) with key SONAR_AUTH_JWTBASE64HS256SECRET
+  existingJwtSecret: sonarqube-jwt
+  env:
+    - name: SONAR_WEB_JAVAOPTS
+      value: "-Xms1g -Xmx3g -XX:+HeapDumpOnOutOfMemoryError"
+    - name: SONAR_CE_JAVAOPTS
+      value: "-Xms1g -Xmx5g"
+    - name: SONAR_LOG_JSONOUTPUT
+      value: "true"
+    - name: SONAR_TELEMETRY_ENABLE
+      value: "false"
+  sonarProperties:
+    sonar.forceAuthentication: "true"
+    sonar.ce.workerCount: "4"
+    sonar.web.http.maxThreads: "100"
+    sonar.updatecenter.activate: "false" # plugins are managed declaratively, not from the UI
+  resources:
+    requests:
+      cpu: "3"
+      memory: 12Gi
+      ephemeral-storage: 4Gi
+    limits:
+      cpu: "6"
+      memory: 12Gi
+      ephemeral-storage: 40Gi
+  plugins:
+    install: [] # TODO: add plugin JAR URLs from JFrog generic repo e.g.
+    # - https://jfrog.example.com/artifactory/generic-local/sonarqube-plugins/sonar-xxx-plugin-1.2.3.jar
+  prometheusExporter:
+    enabled: false # enable after a JFrog URL for jmx_prometheus_javaagent is set (no direct GitHub egress)
+  hpa:
+    enabled: false # scale app nodes deliberately (each new node joins the Hazelcast cluster)
+  # Pin Hazelcast ports so NetworkPolicy can allow them explicitly (gitops/platform app-hazelcast)
+  port: 9003
+  webPort: 4023
+  cePort: 4024
+  nodeSelector:
+    workload: sonarqube-app
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: sonarqube
+      effect: NoSchedule
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app: sonarqube-dce
+          sonarqube.datacenter/type: app
+
+#############################################
+# Database (Azure SQL Managed Instance)
+#############################################
+jdbcOverwrite:
+  enabled: true
+  jdbcUrl: "OVERRIDDEN-PER-ENVIRONMENT"
+  jdbcUsername: sonarqube
+  jdbcSecretName: sonarqube-jdbc
+  jdbcSecretPasswordKey: jdbc-password
+
+#############################################
+# Secrets synced from Key Vault (names created by gitops/platform/base/secretproviderclass.yaml)
+#############################################
+monitoringPasscodeSecretName: sonarqube-monitoring
+monitoringPasscodeSecretKey: SONAR_WEB_SYSTEMPASSCODE
+# Settings encryption key (on-prem sonar-secret.txt). Needed to decrypt encrypted settings in the migrated DB
+sonarSecretKey: sonarqube-secret-key
+
+#############################################
+# Identity / service account (created by gitops/platform with the workload-identity annotation)
+#############################################
+serviceAccount:
+  create: false
+  name: sonarqube
+  automountToken: false
+
+podLabels:
+  azure.workload.identity/use: "true"
+
+#############################################
+# Kernel settings: handled by the node-tuning DaemonSet on the search pool, so no privileged init container
+#############################################
+initSysctl:
+  enabled: false
+initFs:
+  enabled: true
+
+#############################################
+# Corporate CA bundle (LDAP/SAML/GitHub Enterprise/JFrog TLS)
+#############################################
+caCerts:
+  enabled: true
+  configMap:
+    name: corporate-ca-bundle
+
+#############################################
+# Traffic: Gateway API (ingress-nginx is retired). Gateway itself is owned by the platform team.
+#############################################
+httproute:
+  enabled: true
+  gateway: shared-internal-gateway   # TODO
+  gatewayNamespace: gateway-system   # TODO
+ingress:
+  enabled: false
+
+# Chart-rendered app/search policies; gateway ingress, SQL MI egress and Hazelcast are added in gitops/platform.
+networkPolicy:
+  enabled: true
+
+service:
+  type: ClusterIP
+
+#############################################
+# Optional chart add-ons we don't use. gvisor in particular would try to install a runtime on AKS nodes.
+#############################################
+mcp:
+  enabled: false
+vortexAnalysis:
+  enabled: false
+agentOrchestrator:
+  enabled: false
+hunterAgent:
+  enabled: false
+remediationAgent:
+  enabled: false
+gvisor:
+  enabled: false
+keda:
+  enabled: false
+
+tests:
+  enabled: false
