@@ -1,0 +1,12 @@
+# Corporate root/intermediate CAs imported into SonarQube's JVM truststore (chart caCerts.configMap).
+# Replace with the real PEM bundle (or generate this ConfigMap from your trust-manager Bundle).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: corporate-ca-bundle
+  namespace: sonarqube
+data:
+  corporate-root-ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    TODO-REPLACE-WITH-CORPORATE-ROOT-CA
+    -----END CERTIFICATE-----

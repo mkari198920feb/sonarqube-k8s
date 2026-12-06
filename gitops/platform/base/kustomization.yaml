@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - storageclass.yaml
+  - node-tuning.yaml
+  - serviceaccount.yaml
+  - secretproviderclass.yaml
+  - secret-sync.yaml
+  - networkpolicies.yaml
+  - corporate-ca-bundle.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: sonarqube
+      app.kubernetes.io/managed-by: argocd
+    includeSelectors: false
