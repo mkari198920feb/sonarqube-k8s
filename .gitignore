@@ -1,0 +1,6 @@
+migration/scripts/migration.env
+migration/logs/
+terraform/.terraform/
+*.tfplan
+tfplan
+*.tfstate*
