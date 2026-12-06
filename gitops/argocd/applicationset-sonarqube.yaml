@@ -1,0 +1,79 @@
+# Two apps per environment:
+#   sonarqube-platform-<env>  namespace, identity, Key Vault secret sync, storage, node tuning, netpols
+#   sonarqube-dce-<env>       SonarSource DCE Helm chart, values from this repo (multi-source)
+# Platform must be Healthy before the DCE app is first synced (secrets must exist). See "Phase 2" in the runbook for bootstrap order.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: sonarqube
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - env: nonprod
+                  cluster: aks-sonarqube-nonprod # TODO: ArgoCD cluster name
+                  autoSync: true
+                - env: prod
+                  cluster: aks-sonarqube-prod    # TODO
+                  autoSync: false                # prod syncs are manual (change-controlled)
+          - list:
+              elements:
+                - component: platform
+                - component: dce
+  template:
+    metadata:
+      name: "sonarqube-{{ .component }}-{{ .env }}"
+      labels:
+        app.kubernetes.io/part-of: sonarqube
+        environment: "{{ .env }}"
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{ if eq .component "platform" }}0{{ else }}1{{ end }}'
+    spec:
+      project: sonarqube
+      destination:
+        name: "{{ .cluster }}"
+        namespace: sonarqube
+      sources: []  # set by templatePatch below
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=false
+          - ServerSideApply=true
+          - PruneLast=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+  templatePatch: |
+    spec:
+      {{- if eq .component "platform" }}
+      sources:
+        - repoURL: https://github.com/example-org/sonarqube-azure.git  # TODO
+          targetRevision: main
+          path: gitops/platform/overlays/{{ .env }}
+      {{- else }}
+      sources:
+        - repoURL: https://SonarSource.github.io/helm-chart-sonarqube   # or JFrog helm remote
+          chart: sonarqube-dce
+          targetRevision: 2026.5.1008
+          helm:
+            releaseName: sonarqube-dce
+            valueFiles:
+              - $values/gitops/values/values-common.yaml
+              - $values/gitops/values/values-{{ .env }}.yaml
+        - repoURL: https://github.com/example-org/sonarqube-azure.git  # TODO
+          targetRevision: main
+          ref: values
+      {{- end }}
+      {{- if .autoSync }}
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+      {{- end }}
